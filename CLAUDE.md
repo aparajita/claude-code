@@ -1,0 +1,4 @@
+- Source `commands/worktree/worktree.sh` instead of executing it, so `cd` affects the calling shell.
+- Put new worktrees in `../<project>-worktrees/`, a sibling directory of the project.
+- Create each new master plan in its own subdirectory under `plans/`, named after the plan.
+- Keep plan-manager state in `.claude/plan-manager-state.json`, separate from the plan files.
