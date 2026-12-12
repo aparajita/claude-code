@@ -6,7 +6,7 @@
 #   worktree() { source /path/to/worktree.sh "$@"; }
 
 # ── Version ───────────────────────────────────────────────────────────────────
-_WT_VERSION="2.3.1"
+_WT_VERSION="3.0.0"
 
 # ── Script location ───────────────────────────────────────────────────────────
 # BASH_SOURCE[0] in bash, $0 in zsh (both give the sourced file's path)
@@ -160,8 +160,6 @@ _wt_save_setting() {
 # ── Step mode ─────────────────────────────────────────────────────────────────
 # Set by --step flag. When true, _wt_step pauses after each git operation.
 _WT_STEP=false
-# Set by --claude flag. When true, opens Claude Code after worktree creation.
-_WT_CLAUDE=false
 
 # Print what's about to happen (always), then pause if --step is active.
 # Call this BEFORE the corresponding git/cd command.
@@ -321,8 +319,10 @@ _wt_check_jetbrains() {
   fi
 }
 
-# Output one tab-separated line per worktree: path<TAB>branch<TAB>head<TAB>locked
-# 'branch' has refs/heads/ stripped; empty string if detached HEAD
+# Output one tab-separated line per worktree: path<TAB>locked<TAB>head<TAB>branch
+# 'branch' has refs/heads/ stripped; empty string if detached HEAD.
+# Fields that can be empty must stay last: tab is IFS whitespace, so `read` collapses
+# consecutive tabs and an empty field in the middle shifts every later field left.
 _wt_worktree_data() {
   # Capture git output first to avoid process substitution issues in zsh.
   # Also avoids clobbering zsh's special $path array (tied to $PATH).
@@ -335,7 +335,7 @@ _wt_worktree_data() {
     case "$line" in
       "worktree "*)
         if [[ -n "$cur_path" ]]; then
-          printf '%s\t%s\t%s\t%s\n' "$cur_path" "$branch" "$head" "$locked"
+          printf '%s\t%s\t%s\t%s\n' "$cur_path" "$locked" "$head" "$branch"
         fi
         cur_path="${line#worktree }"
         branch="" head="" locked="0"
@@ -352,7 +352,7 @@ _wt_worktree_data() {
     esac
   done <<< "$git_out"
   if [[ -n "$cur_path" ]]; then
-    printf '%s\t%s\t%s\t%s\n' "$cur_path" "$branch" "$head" "$locked"
+    printf '%s\t%s\t%s\t%s\n' "$cur_path" "$locked" "$head" "$branch"
   fi
 }
 
@@ -372,7 +372,7 @@ _wt_detect_context() {
   fi
 
   _wt_main_path=$(printf '%s\n' "$wt_data" | head -1 | cut -f1)
-  _wt_main_branch=$(printf '%s\n' "$wt_data" | head -1 | cut -f2)
+  _wt_main_branch=$(printf '%s\n' "$wt_data" | head -1 | cut -f4)
 
   local current_root
   current_root=$(_wt_project_root)
@@ -380,13 +380,13 @@ _wt_detect_context() {
   if [[ "$current_root" != "$_wt_main_path" ]]; then
     # Inside a non-main worktree — auto-select it
     _wt_target_path="$current_root"
-    _wt_target_branch=$(printf '%s\n' "$wt_data" | while IFS=$'\t' read -r p b _ _; do
+    _wt_target_branch=$(printf '%s\n' "$wt_data" | while IFS=$'\t' read -r p _ _ b; do
       if [[ "$p" == "$current_root" ]]; then printf '%s' "$b"; break; fi
     done)
   else
     # In main — build list of non-main worktrees for user to choose from
     local non_main="" p b line
-    while IFS=$'\t' read -r p b _ _; do
+    while IFS=$'\t' read -r p _ _ b; do
       [[ "$p" == "$_wt_main_path" ]] && continue
       non_main+="${b} — ${p}"$'\n'
     done <<< "$wt_data"
@@ -501,7 +501,7 @@ _wt_cmd_create() {
   # Check uniqueness against existing worktrees
   local existing_worktrees wt_path wt_branch
   existing_worktrees=$(_wt_worktree_data)
-  while IFS=$'\t' read -r wt_path wt_branch _ _; do
+  while IFS=$'\t' read -r wt_path _ _ wt_branch; do
     [[ "$wt_path" == "$root" ]] && continue  # skip main worktree
     local existing_name="${wt_path##*/}"
     if [[ "$existing_name" == "$dir_slug" ]] || [[ "$wt_branch" == "$branch" ]]; then
@@ -677,51 +677,6 @@ _wt_cmd_create() {
   echo "  Path:     $worktree_path"
   echo "  Branch:   $branch"
   echo "  Based on: $base_branch"
-
-  # Open Claude Code
-  local open_claude=false
-  if [[ "$_WT_CLAUDE" == true ]]; then
-    open_claude=true
-  elif [[ "${OPEN_CLAUDE:-}" == "true" ]]; then
-    open_claude=true
-  elif [[ "${OPEN_CLAUDE:-}" == "false" ]]; then
-    open_claude=false
-  else
-    # No saved preference — ask
-    echo ""
-    if _wt_confirm "Open Claude Code?"; then
-      open_claude=true
-    fi
-    if _wt_confirm "Save this choice as a preference?"; then
-      _wt_save_setting "OPEN_CLAUDE" "$open_claude"
-    fi
-  fi
-
-  if [[ "$open_claude" == true ]]; then
-    claude
-
-    # After Claude exits, check for new commits since the base branch
-    local commits_since_base
-    commits_since_base=$(git -C "$worktree_path" log --oneline "${base_branch}..HEAD" 2>/dev/null | wc -l | tr -d ' ')
-
-    if [[ "$commits_since_base" -gt 0 ]]; then
-      echo ""
-      _wt_select_one "Are you done with this worktree? If so, you can either merge this branch into '$base_branch' or discard any changes -- either of which will remove the worktree and its branch and return to the main directory -- or you can keep the worktree and its branch." \
-        "Merge" "Discard" "Keep"
-      case "$_WT_SELECT_RESULT" in
-        "Merge")   _wt_cmd_merge ;;
-        "Discard") _wt_cmd_abort ;;
-        *)         ;;  # Keep or 0/Cancel — leave worktree as-is
-      esac
-    else
-      echo ""
-      _wt_select_one "No commits were made. Discard this worktree and its branch?" "Yes" "Leave it"
-      case "$_WT_SELECT_RESULT" in
-        "Yes") _wt_cmd_abort ;;
-        *)     ;;  # Leave it
-      esac
-    fi
-  fi
 }
 
 # ── Command: merge ────────────────────────────────────────────────────────────
@@ -934,7 +889,7 @@ _wt_cmd_list() {
 
   printf '\033[4mGit worktrees\033[0m\n'
 
-  while IFS=$'\t' read -r wt_path branch head locked; do
+  while IFS=$'\t' read -r wt_path locked head branch; do
     marker=" "
     [[ "$wt_path" == "$current_root" ]] && marker="*"
 
@@ -976,7 +931,7 @@ _wt_cmd_switch() {
 
   # Build list of non-current worktrees as "branch — path" lines
   local candidates="" wt_path branch head
-  while IFS=$'\t' read -r wt_path branch head _; do
+  while IFS=$'\t' read -r wt_path _ head branch; do
     [[ "$wt_path" == "$current_root" ]] && continue
     local display_branch="${branch:-${head:0:7}}"
     candidates+="${display_branch} — ${wt_path}"$'\n'
@@ -1027,6 +982,18 @@ _wt_cmd_switch() {
 
 # ── Command: cleanup ──────────────────────────────────────────────────────────
 
+# Echo a one-line warning when a commit has history that is not in the main branch, or when
+# that cannot be determined; echo nothing when the main branch contains all of it.
+_wt_unmerged_warning() {
+  local main_path="$1" main_branch="$2" head="$3"
+  local base="${main_branch:-HEAD}" count
+  if ! count=$(git -C "$main_path" rev-list --count "${base}..${head}" 2>/dev/null); then
+    printf 'WARNING: could not check for commits missing from %s.' "$base"
+  elif [[ "$count" -gt 0 ]]; then
+    printf 'WARNING: this worktree has %s commit(s) that are not in %s.' "$count" "$base"
+  fi
+}
+
 _wt_cmd_clean() {
   local root
   root=$(_wt_project_root)
@@ -1044,7 +1011,7 @@ _wt_cmd_clean() {
 
   local main_path main_branch
   main_path=$(printf '%s\n' "$wt_data" | head -1 | cut -f1)
-  main_branch=$(printf '%s\n' "$wt_data" | head -1 | cut -f2)
+  main_branch=$(printf '%s\n' "$wt_data" | head -1 | cut -f4)
 
   local current_root
   current_root=$(_wt_project_root)
@@ -1052,49 +1019,66 @@ _wt_cmd_clean() {
   local found_issues=false
 
   # ── 1. Stale git worktree registrations (directory missing) ─────────────────
+  # A locked worktree is not stale: git's lock marks one whose directory is expected to be
+  # missing at times, such as on an unmounted drive.
   local -a stale_entries=()
-  local wt_path branch entry reg dir
-  while IFS=$'\t' read -r wt_path branch _ _; do
+  local wt_path branch head locked entry reg dir
+  while IFS=$'\t' read -r wt_path locked head branch; do
     [[ "$wt_path" == "$main_path" ]] && continue
-    [[ -d "$wt_path" ]] && continue
-    stale_entries+=("${branch}	${wt_path}")
+    [[ "$locked" == "1" || -d "$wt_path" ]] && continue
+    stale_entries+=("${wt_path}	${head}	${branch}")
   done <<< "$wt_data"
 
   if [[ ${#stale_entries[@]} -gt 0 ]]; then
     found_issues=true
     echo "Stale worktree registrations (directory no longer exists):"
     for entry in "${stale_entries[@]}"; do
-      local b="${entry%%	*}" p="${entry##*	}"
-      echo "  ${b:-<detached>}  ($p)"
+      IFS=$'\t' read -r wt_path head branch <<< "$entry"
+      echo "  ${branch:-<detached>}  ($wt_path)"
+    done
+
+    local question warning rc
+    for entry in "${stale_entries[@]}"; do
+      IFS=$'\t' read -r wt_path head branch <<< "$entry"
+      if [[ -n "$branch" ]]; then
+        question="Remove stale worktree '${wt_path##*/}' and delete branch '$branch' and its stashes?"
+      else
+        question="Remove stale worktree '${wt_path##*/}' (detached HEAD)?"
+      fi
+      warning=$(_wt_unmerged_warning "$main_path" "$main_branch" "$head")
+      [[ -n "$warning" ]] && question="${warning}"$'\n'"${question}"
+
+      echo ""
+      _wt_confirm "$question"
+      rc=$?
+      (( rc == 2 )) && break
+      (( rc == 0 )) || continue
+
+      _wt_step "Removing stale registration $wt_path" || return 1
+      if ! git -C "$main_path" worktree remove --force "$wt_path"; then
+        echo "worktree: failed to remove registration '$wt_path'; its branch was kept." >&2
+        continue
+      fi
+      if [[ -n "$branch" ]]; then
+        _wt_drop_branch_stashes "$branch" "$main_path" || return 1
+        _wt_step "Deleting branch $branch" || return 1
+        git -C "$main_path" branch -D "$branch"
+      fi
     done
     echo ""
-    if _wt_confirm "Prune stale registrations and delete their branches?"; then
-      for entry in "${stale_entries[@]}"; do
-        local b="${entry%%	*}"
-        if [[ -n "$b" ]]; then
-          _wt_drop_branch_stashes "$b" "$main_path" || return 1
-        fi
-      done
-      git -C "$main_path" worktree prune
-      for entry in "${stale_entries[@]}"; do
-        local b="${entry%%	*}"
-        [[ -n "$b" ]] && git -C "$main_path" branch -D "$b" 2>/dev/null
-      done
-      echo "Pruned stale registrations."
-      echo ""
-    fi
   fi
 
   # ── 2. Registered worktrees with branches merged into main ──────────────────
   local -a merged_entries=()
-  while IFS=$'\t' read -r wt_path branch _ _; do
+  local branch_head main_head
+  while IFS=$'\t' read -r wt_path locked _ branch; do
     [[ "$wt_path" == "$main_path" ]] && continue
+    [[ "$locked" == "1" || ! -d "$wt_path" ]] && continue
     [[ -z "$branch" ]] && continue  # skip detached HEAD
     # A branch is "merged" only if it's an ancestor of main AND has diverged
     # (i.e., has commits beyond the merge-base). A branch at the same commit
     # as main simply hasn't started work yet.
     if git -C "$main_path" merge-base --is-ancestor "$branch" "$main_branch" 2>/dev/null; then
-      local branch_head main_head
       branch_head=$(git -C "$main_path" rev-parse "$branch" 2>/dev/null)
       main_head=$(git -C "$main_path" rev-parse "$main_branch" 2>/dev/null)
       [[ "$branch_head" == "$main_head" ]] && continue
@@ -1284,7 +1268,9 @@ MANAGING
   clean (alias: cleanup)
     Find and remove worktree leftovers. Checks four things:
       1. Stale git registrations — worktrees git tracks but whose
-         directories no longer exist on disk. Offers to prune them.
+         directories no longer exist on disk. Offers to remove
+         each one with its branch and stashes, warning first if the
+         branch has commits that are not in main.
       2. Merged worktrees — registered worktrees whose branches are
          already merged into main (e.g. via a GitHub PR). Offers to
          remove the directory and delete the branch.
@@ -1292,7 +1278,8 @@ MANAGING
          folder that aren't registered with git. Offers to delete.
       4. Orphaned stashes — stashes made on a branch that no longer
          exists. Offers to drop them.
-    Each item requires individual confirmation before removal.
+    Each item requires individual confirmation before removal. Locked
+    worktrees are left alone.
     Example: worktree clean
 
 NAVIGATING
@@ -1312,11 +1299,6 @@ FLAGS
     Useful for verifying changes step by step.
     Example: worktree --step merge
 
-  --claude
-    Open Claude Code in the new worktree immediately after creation.
-    Overrides the OPEN_CLAUDE preference in ~/.worktree-settings.
-    Example: worktree --claude create feature my-feature
-
 HELP AND INFO
 ─────────────
   -h | --help
@@ -1331,7 +1313,6 @@ SETUP
     worktree() { source /path/to/worktree.sh "$@"; }
 
   Optional settings in ~/.worktree-settings:
-    OPEN_CLAUDE=true|false   (set automatically when prompted after create)
     WT_TEST_CMD=<command>    (test command for update and merge, all projects)
 
 TESTS
@@ -1370,8 +1351,7 @@ _wt_load_settings
 # Parse global flags
 while true; do
   case "${1:-}" in
-    --step)   _WT_STEP=true;   shift ;;
-    --claude) _WT_CLAUDE=true; shift ;;
+    --step) _WT_STEP=true; shift ;;
     *) break ;;
   esac
 done

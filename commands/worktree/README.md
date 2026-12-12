@@ -6,7 +6,7 @@ Manage git worktrees with consistent naming and directory placement conventions.
 
 - **Consistent naming** — worktrees and branches follow a `<slugified-name>` convention
 - **Sibling directory layout** — all worktrees live in `../<project>-worktrees/`, out of the project root
-- **Interactive menus** — numbered shell menus and Y/n prompts, no external dependencies beyond `git` and `jq`
+- **Interactive menus** — selection menus and confirmation prompts powered by [gum](https://github.com/charmbracelet/gum)
 - **Uniqueness validation** — rejects names that conflict with an existing worktree or branch
 - **Uncommitted change copying** — optionally copies all uncommitted changes into the new worktree via `git stash`, while leaving the original directory unchanged
 - **MCP server copying** — reads project MCP server config from `~/.claude.json` and offers to copy servers to the new worktree; `serena` is always copied automatically if present
@@ -18,6 +18,7 @@ Manage git worktrees with consistent naming and directory placement conventions.
 ## Requirements
 
 - `git`
+- `gum` — `brew install gum`
 - `jq` — `brew install jq`
 
 ## Installation
@@ -42,12 +43,11 @@ Create `~/.worktree-settings` to set persistent preferences:
 
 ```bash
 # ~/.worktree-settings
-OPEN_CLAUDE=true         # always open Claude Code after creating a worktree
 OPEN_JETBRAINS_IDE=true  # always open JetBrains IDE after creating a worktree
 WT_TEST_CMD='make test'  # test command for update and merge, in every project
 ```
 
-These are also set automatically when you answer the post-create prompts.
+`OPEN_JETBRAINS_IDE` is also set automatically when you answer the post-create prompt.
 
 ## Key Concepts
 
@@ -72,7 +72,7 @@ Create a new worktree and branch. Prompts interactively for a name if not provid
 
 - Validates that the name is unique before proceeding
 - Optionally copies uncommitted changes into the new worktree
-- Selects base branch automatically when only one exists; shows a numbered menu otherwise
+- Selects base branch automatically when only one exists; shows a selection menu otherwise
 - Optionally copies project MCP servers to the new worktree
 - **cds into the new worktree on completion**
 
@@ -130,13 +130,14 @@ worktree merge
 
 **`cleanup`**
 
-Find and remove worktree leftovers. Checks three things:
+Find and remove worktree leftovers. Checks four things:
 
-1. **Stale git registrations** — worktrees git tracks but whose directories no longer exist on disk. Offers to run `git worktree prune`.
+1. **Stale git registrations** — worktrees git tracks but whose directories no longer exist on disk. Offers to remove each one with its branch and stashes, warning first if the branch has commits that are not in main.
 2. **Merged worktrees** — registered worktrees whose branches are already merged into main (e.g. merged via a GitHub PR). Offers to remove the directory and delete the branch.
 3. **Orphaned directories** — directories inside the worktree base folder (`../<project>-worktrees/`) that aren't registered with git. Offers to delete them.
+4. **Orphaned stashes** — stashes made on a branch that no longer exists. Offers to drop them.
 
-Each item requires individual confirmation before removal. If run from inside a worktree that gets cleaned up, automatically cds to the main directory.
+Each item requires individual confirmation before removal. Locked worktrees are left alone. If run from inside a worktree that gets cleaned up, automatically cds to the main directory.
 
 ```bash
 worktree cleanup
