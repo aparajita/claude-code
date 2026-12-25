@@ -175,6 +175,11 @@ _wt_step() {
 # shows no base branch menu, so a caller that cannot answer a menu can still create.
 _WT_BASE=""
 
+# ── JetBrains project ─────────────────────────────────────────────────────────
+# Set by --ide-closed. When true, _wt_check_jetbrains shows no prompt, so a caller that
+# closes the project itself, and cannot answer a prompt, can still merge.
+_WT_IDE_CLOSED=false
+
 # ── Rebase and test gate ──────────────────────────────────────────────────────
 # A branch that is green on its own can be red once rebased, with no textual conflict for
 # git to report: cut a branch, let another branch land on main, and the two can interact
@@ -317,6 +322,8 @@ _wt_project_root() {
 # worktree removal).
 _wt_check_jetbrains() {
   local dir="$1"
+  [[ "$_WT_IDE_CLOSED" == true ]] && return 0
+
   if [[ -d "$dir/.idea" ]]; then
     local display_path="${dir/#$HOME/~}"
     gum confirm "Please close the JetBrains project at ${display_path}." \
@@ -1314,6 +1321,12 @@ FLAGS
     Useful for verifying changes step by step.
     Example: worktree --step merge
 
+  --ide-closed
+    State that the JetBrains project of the worktree is already closed, so
+    merge and abort do not ask for it. Inside a worktree, merge then asks
+    nothing, and a script can run it.
+    Example: worktree --ide-closed merge
+
 HELP AND INFO
 ─────────────
   -h | --help
@@ -1367,6 +1380,7 @@ _wt_load_settings
 while true; do
   case "${1:-}" in
     --step) _WT_STEP=true; shift ;;
+    --ide-closed) _WT_IDE_CLOSED=true; shift ;;
     --base)
       if [[ -z "${2:-}" ]]; then
         echo "worktree: --base needs a branch name" >&2

@@ -202,6 +202,14 @@ worktree --step create my-feature
 worktree --step abort
 ```
 
+**`--ide-closed`**
+
+State that the JetBrains project of the worktree is already closed, so `merge` and `abort` do not ask you to close it. Pass it before the command name. Inside a worktree, `merge` then asks nothing, so a script can run it.
+
+```bash
+worktree --ide-closed merge
+```
+
 ### Help and Info
 
 **`-h` / `--help`** — Display command reference
