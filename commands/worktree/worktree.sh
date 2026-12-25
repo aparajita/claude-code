@@ -170,6 +170,11 @@ _wt_step() {
   gum confirm "Continue?" --affirmative "Continue" --negative "Stop" || { echo "Stopped." >&2; return 1; }
 }
 
+# ── Base branch ───────────────────────────────────────────────────────────────
+# Set by --base <branch>. When non-empty, create cuts the worktree from this branch and
+# shows no base branch menu, so a caller that cannot answer a menu can still create.
+_WT_BASE=""
+
 # ── Rebase and test gate ──────────────────────────────────────────────────────
 # A branch that is green on its own can be red once rebased, with no textual conflict for
 # git to report: cut a branch, let another branch land on main, and the two can interact
@@ -488,6 +493,10 @@ _wt_cmd_create() {
     echo "worktree: not inside a git repository" >&2
     return 1
   fi
+  if [[ -n "$_WT_BASE" ]] && ! git -C "$root" rev-parse --verify "refs/heads/$_WT_BASE" &>/dev/null; then
+    echo "worktree: base branch '$_WT_BASE' does not exist" >&2
+    return 1
+  fi
   local project_name
   project_name=$(basename "$root")
   local branch
@@ -559,7 +568,10 @@ _wt_cmd_create() {
   while IFS= read -r _; do (( num_branches++ )) || true; done <<< "$branch_list"
 
   local base_branch="" b
-  if [[ "$num_branches" -eq 1 ]]; then
+  if [[ -n "$_WT_BASE" ]]; then
+    base_branch="$_WT_BASE"
+    echo "Using base branch: $base_branch"
+  elif [[ "$num_branches" -eq 1 ]]; then
     base_branch=$(printf '%s\n' "$branch_list" | tr -d ' ')
     echo "Using base branch: $base_branch"
   else
@@ -1236,8 +1248,11 @@ CREATING
 ────────
   create [name...]   (default command; alias: start)
     Create a new worktree and branch. Prompts for a name if not given.
+    With --base <branch> before the command, cuts the worktree from that
+    branch and shows no base branch menu.
     Example: worktree create user-authentication
     Example: worktree user-authentication
+    Example: worktree --base develop create user-authentication
 
 MANAGING
 ────────
@@ -1352,6 +1367,12 @@ _wt_load_settings
 while true; do
   case "${1:-}" in
     --step) _WT_STEP=true; shift ;;
+    --base)
+      if [[ -z "${2:-}" ]]; then
+        echo "worktree: --base needs a branch name" >&2
+        return 1
+      fi
+      _WT_BASE="$2"; shift 2 ;;
     *) break ;;
   esac
 done

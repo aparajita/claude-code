@@ -73,6 +73,7 @@ Create a new worktree and branch. Prompts interactively for a name if not provid
 - Validates that the name is unique before proceeding
 - Optionally copies uncommitted changes into the new worktree
 - Selects base branch automatically when only one exists; shows a selection menu otherwise
+- With `--base <branch>` before the command, cuts the worktree from that branch and shows no menu
 - Optionally copies project MCP servers to the new worktree
 - **cds into the new worktree on completion**
 
@@ -80,6 +81,7 @@ Create a new worktree and branch. Prompts interactively for a name if not provid
 worktree create feat/user authentication  # directory: ../claude-code-worktrees/feat-user-authentication, branch: feat/user-authentication
 worktree feat/user-authentication   # same — create is the default
 worktree create  # fully interactive
+worktree --base develop create my-feature  # no base branch menu
 worktree  # same — create is the default
 ```
 
