@@ -20,7 +20,6 @@ readonly HOURS_PER_DAY=24
 readonly MINUTES_PER_DAY=$((HOURS_PER_DAY * MINUTES_PER_HOUR))
 readonly FIVE_HOUR_MINUTES=$((5 * MINUTES_PER_HOUR))
 readonly WEEK_MINUTES=$((7 * MINUTES_PER_DAY))
-readonly WEEK_SECONDS=$((WEEK_MINUTES * SECONDS_PER_MINUTE))
 readonly FULL_PERCENT=100
 
 readonly CONTEXT_GREEN_MAX=40
@@ -29,8 +28,8 @@ readonly RATE_GREEN_MAX=60
 readonly RATE_YELLOW_MAX=80
 readonly PACE_GREEN_MAX=94
 readonly PACE_YELLOW_MAX=100
-readonly PACE_START_HOURS=12
-readonly PACE_START_SECONDS=$((PACE_START_HOURS * MINUTES_PER_HOUR * SECONDS_PER_MINUTE))
+# Pace is judged once this fraction (one over the divisor) of a period has passed.
+readonly PACE_START_DIVISOR=14
 readonly CACHE_YELLOW_MAX_MINUTES=10
 readonly CACHE_RED_MAX_MINUTES=2
 
@@ -109,39 +108,29 @@ cache_segment() {
   fi
 }
 
-# An empty resets_at means that the limit has no reset time.
-five_hour_segment() {
-  local percent="$1" resets_at="$2" now="$3"
-
-  usage_segment "5h" "$(color_for "$percent" "$RATE_GREEN_MAX" "$RATE_YELLOW_MAX")" "${percent}%"
-
-  if [[ -n "$resets_at" ]]; then
-    reset_details "$resets_at" "$now" "$FIVE_HOUR_MINUTES"
-  fi
-}
-
 # The color comes from the pace: the use so far, projected to the end of the
-# week at the same rate. There is no color until the week is far enough along
+# period at the same rate. There is no color until the period is far enough along
 # for its pace to mean anything. An empty resets_at means that the limit has no
 # reset time, and the color then comes from the plain percentage.
-weekly_segment() {
-  local percent="$1" resets_at="$2" now="$3"
-  local elapsed_seconds pace color=""
+limit_segment() {
+  local label="$1" percent="$2" resets_at="$3" now="$4" period_minutes="$5"
+  local period_seconds elapsed_seconds pace color=""
 
   if [[ -z "$resets_at" ]]; then
-    usage_segment "Week" "$(color_for "$percent" "$RATE_GREEN_MAX" "$RATE_YELLOW_MAX")" "${percent}%"
+    usage_segment "$label" "$(color_for "$percent" "$RATE_GREEN_MAX" "$RATE_YELLOW_MAX")" "${percent}%"
     return
   fi
 
-  elapsed_seconds=$((now - (resets_at - WEEK_SECONDS)))
+  period_seconds=$((period_minutes * SECONDS_PER_MINUTE))
+  elapsed_seconds=$((now - (resets_at - period_seconds)))
 
-  if ((elapsed_seconds >= PACE_START_SECONDS)); then
-    pace=$(rounded_quotient $((percent * WEEK_SECONDS)) "$elapsed_seconds")
+  if ((elapsed_seconds >= period_seconds / PACE_START_DIVISOR)); then
+    pace=$(rounded_quotient $((percent * period_seconds)) "$elapsed_seconds")
     color=$(color_for "$pace" "$PACE_GREEN_MAX" "$PACE_YELLOW_MAX")
   fi
 
-  usage_segment "Week" "$color" "${percent}%"
-  reset_details "$resets_at" "$now" "$WEEK_MINUTES"
+  usage_segment "$label" "$color" "${percent}%"
+  reset_details "$resets_at" "$now" "$period_minutes"
 }
 
 git_in() {
@@ -225,12 +214,12 @@ usage_line() {
 
   if [[ -n "$five_hour" ]]; then
     printf '%s' "$SEPARATOR"
-    five_hour_segment "$five_hour" "$five_hour_resets_at" "$now"
+    limit_segment "5h" "$five_hour" "$five_hour_resets_at" "$now" "$FIVE_HOUR_MINUTES"
   fi
 
   if [[ -n "$weekly" ]]; then
     printf '%s' "$SEPARATOR"
-    weekly_segment "$weekly" "$weekly_resets_at" "$now"
+    limit_segment "Week" "$weekly" "$weekly_resets_at" "$now" "$WEEK_MINUTES"
   fi
 
   printf '\n'

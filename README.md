@@ -34,8 +34,10 @@ The second line shows usage. Every item except the context is left out when Clau
 
 - **Context** — Context window usage: green (≤40%), yellow (≤50%), red (>50%).
 - **Cache** — Minutes until the prompt cache expires: green (>10m), yellow (>2m), red (≤2m or expired).
-- **5h** — Usage of the five-hour limit: green (≤60%), yellow (≤80%), red (>80%). `5h: 1%/5% (4h 46m)` means 1% used, 5% of the period elapsed, and 4h 46m until the reset.
-- **Week** — Usage of the weekly limit, in the same form. The color comes from your pace, which is the usage projected to the end of the week: green (≤94%), yellow (≤100%), red (>100%). It has no color in the first 12 hours of the week.
+- **5h** — Usage of the five-hour limit. `5h: 1%/5% (4h 46m)` means 1% used, 5% of the period elapsed, and 4h 46m until the reset.
+- **Week** — Usage of the weekly limit, in the same form.
+
+The color of **5h** and **Week** comes from your pace, which is the usage projected to the end of the period: green (≤94%), yellow (≤100%), red (>100%). There is no color in the first 1/14 of the period (about 21 minutes for 5h, 12 hours for the week).
 
 ### Installation
 
