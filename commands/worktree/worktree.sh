@@ -189,8 +189,8 @@ _wt_step() {
 _WT_BASE=""
 
 # ── JetBrains project ─────────────────────────────────────────────────────────
-# Set by --ide-closed. When true, _wt_check_jetbrains shows no prompt, so a caller that
-# closes the project itself, and cannot answer a prompt, can still merge.
+# Set by --ide-closed. When true, no command closes the project or asks for it to be closed,
+# so a caller that closes the project itself, and cannot answer a prompt, can still merge.
 _WT_IDE_CLOSED=false
 
 # ── Rebase and test gate ──────────────────────────────────────────────────────
@@ -341,6 +341,46 @@ _wt_check_jetbrains() {
     local display_path="${dir/#$HOME/~}"
     gum confirm "Please close the JetBrains project at ${display_path}." \
       --affirmative "Done" --negative "Skip" || true
+  fi
+}
+
+# Close the JetBrains project of a worktree with the project's own
+# scripts/close-ide-project.sh, or ask the user to close it when the project has no such
+# script. Returns 1 when the script fails, because the project is then possibly still open.
+_wt_close_jetbrains() {
+  local dir="$1"
+  local script="./scripts/close-ide-project.sh"
+
+  if [[ ! -x "$dir/$script" ]]; then
+    _wt_check_jetbrains "$dir"
+    return 0
+  fi
+
+  # The script opens a project that is not open, so do not run it for a directory that was
+  # never opened in the IDE.
+  if [[ "$_WT_IDE_CLOSED" == true || ! -d "$dir/.idea" ]]; then
+    return 0
+  fi
+
+  _wt_step "Closing the JetBrains project at $dir" || return 1
+
+  if ! ( cd "$dir" && "$script" . ); then
+    echo "worktree: could not close the JetBrains project, so the worktree is unchanged." >&2
+    echo "  Close it yourself, then run the command again with --ide-closed." >&2
+    return 1
+  fi
+}
+
+# Return 1, with an error, when a worktree has uncommitted changes or untracked files.
+_wt_require_clean() {
+  local target_path="$1" target_branch="$2"
+
+  if [[ -n "$(git -C "$target_path" status --porcelain 2>/dev/null)" ]]; then
+    echo "worktree: the worktree has uncommitted changes or untracked files" >&2
+    echo "  Worktree: $target_path" >&2
+    echo "  Branch:   $target_branch" >&2
+    echo "  Commit, stash, or remove them, then run the command again." >&2
+    return 1
   fi
 }
 
@@ -729,21 +769,12 @@ _wt_cmd_merge() {
   local main_path="$_wt_main_path"
   local main_branch="$_wt_main_branch"
 
-  _wt_check_jetbrains "$target_path"
-
   if [[ -z "$target_branch" ]]; then
     echo "worktree: cannot merge a worktree in detached HEAD state" >&2
     return 1
   fi
 
-  # Check for uncommitted changes in target worktree
-  if [[ -n "$(git -C "$target_path" status --porcelain 2>/dev/null)" ]]; then
-    echo "worktree: the worktree has uncommitted changes or untracked files" >&2
-    echo "  Worktree: $target_path" >&2
-    echo "  Branch:   $target_branch" >&2
-    echo "  Commit, stash, or remove them before merging." >&2
-    return 1
-  fi
+  _wt_require_clean "$target_path" "$target_branch" || return 1
 
   # Verify main branch is checked out in main directory
   local current_main_branch
@@ -755,6 +786,12 @@ _wt_cmd_merge() {
     echo "  Please check out '$main_branch' and try again." >&2
     return 1
   fi
+
+  _wt_close_jetbrains "$target_path" || return 1
+
+  # The IDE can write files when it closes a project, and the forced removal below would
+  # delete them.
+  _wt_require_clean "$target_path" "$target_branch" || return 1
 
   # Rebase unconditionally (a no-op when the branch already contains main) so the tests
   # below run on the exact tree the fast-forward will put on main. See the test gate.
@@ -827,13 +864,7 @@ _wt_cmd_update() {
     return 1
   fi
 
-  if [[ -n "$(git -C "$target_path" status --porcelain 2>/dev/null)" ]]; then
-    echo "worktree: the worktree has uncommitted changes or untracked files" >&2
-    echo "  Worktree: $target_path" >&2
-    echo "  Branch:   $target_branch" >&2
-    echo "  Commit or stash them before updating." >&2
-    return 1
-  fi
+  _wt_require_clean "$target_path" "$target_branch" || return 1
 
   _wt_rebase_onto_main "$target_path" "$target_branch" "$main_branch" || return 1
   _wt_step "Testing the rebased tree in $target_path" || return 1
@@ -876,7 +907,7 @@ _wt_cmd_abort() {
     return 0
   fi
 
-  _wt_check_jetbrains "$target_path"
+  _wt_close_jetbrains "$target_path" || return 1
 
   # Remove worktree (try without --force first, then with)
   _wt_step "Removing worktree directory $target_path" || return 1
@@ -1132,15 +1163,21 @@ _wt_cmd_clean() {
       echo "  $b  ($p)"
     done
     echo ""
-    local cwd_removed=false
     for entry in "${merged_entries[@]}"; do
       local branch="${entry%%	*}" wt_path="${entry##*	}"
       echo ""
+      _wt_require_clean "$wt_path" "$branch" || continue
       _wt_confirm "Remove worktree and delete branch '$branch'?"
       local rc=$?
       (( rc == 2 )) && break
 
       if (( rc == 0 )); then
+        _wt_close_jetbrains "$wt_path" || return 1
+
+        # The IDE can write files when it closes a project, and the forced removal below
+        # would delete them.
+        _wt_require_clean "$wt_path" "$branch" || continue
+
         _wt_drop_branch_stashes "$branch" "$main_path" || return 1
         _wt_step "Removing worktree directory $wt_path" || return 1
         git -C "$main_path" worktree remove --force "$wt_path" 2>/dev/null
@@ -1149,13 +1186,13 @@ _wt_cmd_clean() {
         git -C "$main_path" branch -d "$branch" 2>/dev/null
         echo "Removed: $wt_path, deleted branch: $branch"
         echo ""
-        [[ "$wt_path" == "$current_root" ]] && cwd_removed=true
+
+        if [[ "$wt_path" == "$current_root" ]]; then
+          _wt_step "Switching to main directory ($main_path)" || return 1
+          cd "$main_path" || return 1
+        fi
       fi
     done
-    if [[ "$cwd_removed" == true ]]; then
-      _wt_step "Switching to main directory ($main_path)" || return 1
-      cd "$main_path" || return 1
-    fi
   fi
 
   # ── 3. Orphaned directories (not registered with git) ───────────────────────
@@ -1284,6 +1321,8 @@ MANAGING
 ────────
   abort
     Remove a worktree and delete its branch without merging.
+    Closes the JetBrains project first, as merge does, and removes nothing
+    if that fails.
     If run from inside a worktree, uses it automatically.
     If run from main, presents a list to choose from.
     Example: worktree abort
@@ -1302,6 +1341,10 @@ MANAGING
     rebased tree, and merge only if they pass — then clean up. Because the
     merge is a fast-forward, the tree that lands is the rebased one, which
     nothing else tests.
+    If the worktree has a .idea directory and an executable
+    scripts/close-ide-project.sh, runs that script first to close the
+    JetBrains project, and merges nothing if it fails. Without the script,
+    asks you to close the project.
     If run from inside a worktree, uses it automatically.
     If run from main, presents a list to choose from.
     Example: worktree merge
@@ -1314,7 +1357,10 @@ MANAGING
          branch has commits that are not in main.
       2. Merged worktrees — registered worktrees whose branches are
          already merged into main (e.g. via a GitHub PR). Offers to
-         remove the directory and delete the branch.
+         remove the directory and delete the branch. Closes the
+         JetBrains project first, as merge does, and stops if that
+         fails. Keeps a worktree that has uncommitted changes or
+         untracked files.
       3. Orphaned directories — directories in the worktree base
          folder that aren't registered with git. Offers to delete.
       4. Orphaned stashes — stashes made on a branch that no longer
@@ -1342,8 +1388,8 @@ FLAGS
 
   --ide-closed
     State that the JetBrains project of the worktree is already closed, so
-    merge and abort do not ask for it. Inside a worktree, merge then asks
-    nothing, and a script can run it.
+    merge, abort and clean neither close it nor ask you to close it.
+    Inside a worktree, merge then asks nothing, and a script can run it.
     Example: worktree --ide-closed merge
 
 HELP AND INFO

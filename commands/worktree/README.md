@@ -92,6 +92,7 @@ worktree  # same — create is the default
 Remove a worktree and delete its branch without merging.
 
 - If run from inside a worktree, uses it automatically
+- Closes the JetBrains project first, the same way as `merge`; if that fails, nothing is removed
 - If run from the main directory, presents a selection list
 - Prompts for confirmation before deleting
 - **cds back to the main directory on completion**
@@ -121,6 +122,7 @@ Rebase a worktree branch onto the main branch, run the [test gate](#test-gate) o
 
 - If run from inside a worktree, uses it automatically
 - If run from the main directory, presents a selection list
+- If the worktree has a `.idea` directory and an executable `scripts/close-ide-project.sh`, runs `./scripts/close-ide-project.sh .` in the worktree first to close the JetBrains project; if the script fails, nothing is merged. Without the script, asks you to close the project
 - Rebases first (a no-op when already current), aborts on conflicts
 - Tests the rebased tree; on failure nothing is merged and nothing is removed
 - Removes the worktree directory and deletes the branch on success
@@ -135,7 +137,7 @@ worktree merge
 Find and remove worktree leftovers. Checks four things:
 
 1. **Stale git registrations** — worktrees git tracks but whose directories no longer exist on disk. Offers to remove each one with its branch and stashes, warning first if the branch has commits that are not in main.
-2. **Merged worktrees** — registered worktrees whose branches are already merged into main (e.g. merged via a GitHub PR). Offers to remove the directory and delete the branch.
+2. **Merged worktrees** — registered worktrees whose branches are already merged into main (e.g. merged via a GitHub PR). Offers to remove the directory and delete the branch. Closes the JetBrains project first, the same way as `merge`, and stops if that fails. Keeps a worktree that has uncommitted changes or untracked files.
 3. **Orphaned directories** — directories inside the worktree base folder (`../<project>-worktrees/`) that aren't registered with git. Offers to delete them.
 4. **Orphaned stashes** — stashes made on a branch that no longer exists. Offers to drop them.
 
@@ -204,7 +206,7 @@ worktree --step abort
 
 **`--ide-closed`**
 
-State that the JetBrains project of the worktree is already closed, so `merge` and `abort` do not ask you to close it. Pass it before the command name. Inside a worktree, `merge` then asks nothing, so a script can run it.
+State that the JetBrains project of the worktree is already closed, so `merge`, `abort` and `cleanup` neither close it nor ask you to close it. Pass it before the command name. Inside a worktree, `merge` then asks nothing, so a script can run it.
 
 ```bash
 worktree --ide-closed merge
