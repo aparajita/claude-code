@@ -24,32 +24,33 @@ Manage git worktrees with consistent naming and directory placement conventions.
 
 ### Features
 
-- **Model name** — Displays the current model (e.g., `Sonnet 4.6`). For Opus/Sonnet 4.6+, appends the active effort level in parentheses (e.g., `Sonnet 4.6 (medium)`).
-- **Context usage** — Shows context window usage as a percentage, color-coded: green (≤40%), yellow (≤60%), red (>60%).
-- **Working directory** — Displays the current directory with `~` substituted for the home path. Appends a 🌲 indicator when inside a git worktree.
+The first line shows the session:
+
+- **Model name** — Displays the current model, with the active effort level in brackets when the model has one (e.g., `Opus 5.6 [medium]`).
+- **Working directory** — Displays the name of the current directory. Appends a 🌲 indicator when inside a git worktree.
 - **Git branch** — Shows the current branch (or short commit hash in detached HEAD state). Appends a red `*` when there are uncommitted changes.
+
+The second line shows usage. Every item except the context is left out when Claude Code does not report it:
+
+- **Context** — Context window usage: green (≤40%), yellow (≤50%), red (>50%).
+- **Cache** — Minutes until the prompt cache expires: green (>10m), yellow (>2m), red (≤2m or expired).
+- **5h** — Usage of the five-hour limit: green (≤60%), yellow (≤80%), red (>80%). `5h: 1%/5% (4h 46m)` means 1% used, 5% of the period elapsed, and 4h 46m until the reset.
+- **Week** — Usage of the weekly limit, in the same form. The color comes from your pace, which is the usage projected to the end of the week: green (≤94%), yellow (≤100%), red (>100%). It has no color in the first 12 hours of the week.
 
 ### Installation
 
-Run with `--install` to automatically configure the script in `~/.claude/settings.json` and make it executable:
-
-```bash
-bash claude-status-line.sh --install
-```
-
-This sets the `statusLine` key in your Claude Code settings to point to the script's full path and runs `chmod +x` on it.
-
-### Manual configuration
-
-Add the following to `~/.claude/settings.json`, replacing the path with the full path to the script:
+Requires `jq` and git 2.31 or later. Make the script executable with `chmod +x claude-status-line.sh`, then add the following to `~/.claude/settings.json`, replacing the path with the full path to the script:
 
 ```json
 "statusLine": {
   "type": "command",
   "command": "/path/to/claude-status-line.sh",
-  "padding": 0
+  "padding": 0,
+  "refreshInterval": 10
 }
 ```
+
+`refreshInterval` re-runs the script every 10 seconds, which keeps the times current while the session is idle.
 
 ## Contributing
 
