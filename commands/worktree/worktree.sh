@@ -144,14 +144,27 @@ _wt_select_one() {
 
 # ── Settings save ─────────────────────────────────────────────────────────────
 
+# Replaces the file with the output of the given command, which receives the file
+# as its last argument. The file is unchanged when the command fails.
+_wt_rewrite_file() {
+  local file="$1" tmp
+  shift
+  tmp=$(mktemp) || return 1
+
+  if "$@" "$file" > "$tmp" && mv -f "$tmp" "$file"; then
+    return 0
+  fi
+
+  rm -f "$tmp"
+  return 1
+}
+
 # Write or update a single KEY=VALUE line in ~/.worktree-settings.
 _wt_save_setting() {
   local key="$1" value="$2"
   local settings="$HOME/.worktree-settings"
   if [[ -f "$settings" ]] && grep -q "^${key}=" "$settings"; then
-    local tmp
-    tmp=$(mktemp)
-    sed "s|^${key}=.*|${key}=${value}|" "$settings" > "$tmp" && mv "$tmp" "$settings"
+    _wt_rewrite_file "$settings" sed "s|^${key}=.*|${key}=${value}|"
   else
     printf '%s=%s\n' "$key" "$value" >> "$settings"
   fi
@@ -457,8 +470,7 @@ _wt_copy_mcp_servers() {
     return 1
   fi
 
-  local updated
-  updated=$(jq --arg worktree "$worktree_path" --argjson servers "$servers_to_copy" '
+  _wt_rewrite_file "$claude_json" jq --arg worktree "$worktree_path" --argjson servers "$servers_to_copy" '
     if .projects[$worktree] == null then
       .projects[$worktree] = {
         allowedTools: [],
@@ -473,13 +485,18 @@ _wt_copy_mcp_servers() {
       }
     end |
     .projects[$worktree].mcpServers += $servers
-  ' "$claude_json")
-
-  echo "$updated" > "$claude_json"
+  ' || return 1
 
   local copied
   copied=$(jq -r 'keys | join(", ")' <<< "$servers_to_copy")
   echo "Copied MCP servers: $copied"
+}
+
+_wt_copy_trust() {
+  _wt_rewrite_file "$HOME/.claude.json" jq --arg root "$1" --arg wt "$2" '
+    if .projects[$root].hasTrustDialogAccepted == true
+    then .projects[$wt].hasTrustDialogAccepted = true
+    else . end'
 }
 
 # ── Command: create ───────────────────────────────────────────────────────────
@@ -620,6 +637,8 @@ _wt_cmd_create() {
       echo "  To drop the stash:  git stash drop" >&2
     fi
   fi
+
+  _wt_copy_trust "$root" "$worktree_path" || echo "Warning: could not copy folder trust." >&2
 
   # Copy MCP servers
   local mcp_copy_succeeded=false
