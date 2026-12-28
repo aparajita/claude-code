@@ -133,6 +133,16 @@ limit_segment() {
   reset_details "$resets_at" "$now" "$period_minutes"
 }
 
+# The status line input reports a 5h limit even on Ultra, which has none, and
+# does not name the plan. Claude Code's config file does.
+is_ultra_plan() {
+  local config="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+  local plan
+
+  plan=$(jq -r '.oauthAccount.planDisplayName // ""' "$config" 2>/dev/null) || return 1
+  [[ "$plan" == "Ultra" ]]
+}
+
 git_in() {
   local dir="$1"
   shift
@@ -212,7 +222,7 @@ usage_line() {
     cache_segment "$cache_expires_at" "$now"
   fi
 
-  if [[ -n "$five_hour" ]]; then
+  if [[ -n "$five_hour" ]] && ! is_ultra_plan; then
     printf '%s' "$SEPARATOR"
     limit_segment "5h" "$five_hour" "$five_hour_resets_at" "$now" "$FIVE_HOUR_MINUTES"
   fi
