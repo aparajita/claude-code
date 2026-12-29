@@ -9,6 +9,8 @@ Manage git worktrees with consistent naming and directory placement conventions.
 - **Interactive menus** — selection menus and confirmation prompts powered by [gum](https://github.com/charmbracelet/gum)
 - **Uniqueness validation** — rejects names that conflict with an existing worktree or branch
 - **Uncommitted change copying** — optionally copies all uncommitted changes into the new worktree via `git stash`, while leaving the original directory unchanged
+- **Extra file copying** — copies the git-ignored files listed in `.worktree-files` into a new worktree, and the changed ones back on merge
+- **Project commands** — runs the commands in `.worktree-commands` before or after a worktree command
 - **MCP server copying** — reads project MCP server config from `~/.claude.json` and offers to copy servers to the new worktree; `serena` is always copied automatically if present
 - **JetBrains IDE integration** — automatically opens the worktree in the IDE when a `.idea` directory is detected
 - **Tested merges** — rebases onto the main branch, runs the project's tests on the rebased tree, and merges only if they pass
@@ -72,6 +74,7 @@ Create a new worktree and branch. Prompts interactively for a name if not provid
 
 - Validates that the name is unique before proceeding
 - Optionally copies uncommitted changes into the new worktree
+- Copies the project's [extra files](#extra-files) into the new worktree
 - Selects base branch automatically when only one exists; shows a selection menu otherwise
 - With `--base <branch>` before the command, cuts the worktree from that branch and shows no menu
 - Optionally copies project MCP servers to the new worktree
@@ -125,6 +128,7 @@ Rebase a worktree branch onto the main branch, run the [test gate](#test-gate) o
 - If the worktree has a `.idea` directory and an executable `scripts/close-ide-project.sh`, runs `./scripts/close-ide-project.sh .` in the worktree first to close the JetBrains project; if the script fails, nothing is merged. Without the script, asks you to close the project
 - Rebases first (a no-op when already current), aborts on conflicts
 - Tests the rebased tree; on failure nothing is merged and nothing is removed
+- Copies changed [extra files](#extra-files) back to the main directory
 - Removes the worktree directory and deletes the branch on success
 - **cds back to the main directory on completion**
 
@@ -137,7 +141,7 @@ worktree merge
 Find and remove worktree leftovers. Checks four things:
 
 1. **Stale git registrations** — worktrees git tracks but whose directories no longer exist on disk. Offers to remove each one with its branch and stashes, warning first if the branch has commits that are not in main.
-2. **Merged worktrees** — registered worktrees whose branches are already merged into main (e.g. merged via a GitHub PR). Offers to remove the directory and delete the branch. Closes the JetBrains project first, the same way as `merge`, and stops if that fails. Keeps a worktree that has uncommitted changes or untracked files.
+2. **Merged worktrees** — registered worktrees whose branches are already merged into main (e.g. merged via a GitHub PR). Offers to remove the directory and delete the branch. Closes the JetBrains project first, the same way as `merge`, and stops if that fails. Keeps a worktree that has uncommitted changes or untracked files. Copies changed [extra files](#extra-files) back first.
 3. **Orphaned directories** — directories inside the worktree base folder (`../<project>-worktrees/`) that aren't registered with git. Offers to delete them.
 4. **Orphaned stashes** — stashes made on a branch that no longer exists. Offers to drop them.
 
@@ -168,6 +172,53 @@ A project with neither configured skips the tests and says so, so this is opt-in
 ```
 
 The command runs from the worktree's own directory, via `bash`. It is trusted shell code, exactly like `~/.worktree-settings`, which is sourced.
+
+### Extra files
+
+Git leaves ignored files, such as a development database, out of a new worktree and out of a merge. List the ones a worktree needs in a `.worktree-files` file, one path per line from the project root:
+
+```bash
+# .worktree-files
+data/development.sqlite3
+.claude/settings.local.json
+```
+
+- `create` copies each file into the new worktree. A file that the project does not have is skipped.
+- `merge` and `cleanup` copy a file back to the main directory only when the worktree changed it. When the main directory's copy changed too, they ask which one to keep; if you cancel, nothing is merged or removed.
+- `abort` copies nothing back.
+- A SQLite database with a `-journal` or `-wal` file that holds changes is in use: `create` warns and skips it, and `merge` stops before it merges anything.
+
+The file is read from the worktree, so commit it to the base branch. List only files that git ignores: an untracked file stops `merge`.
+
+### Project commands
+
+A `.worktree-commands` file holds shell commands to run before or after `create`, `update`, `merge`, `abort` and `clean` (or `cleanup`). They go in sections, and one section can name several commands:
+
+```bash
+# .worktree-commands
+[before merge, abort, clean]
+./scripts/stop-server.sh
+
+[after create]
+npm install
+```
+
+| Section | Runs | In |
+| --- | --- | --- |
+| `before create` | once the name is accepted, before anything is made | the main directory |
+| `after create` | when the worktree is complete | the worktree |
+| `before update` | before the rebase | the worktree |
+| `after update` | when the tests have passed | the worktree |
+| `before merge`, `before abort`, `before clean` | before the worktree is changed or its files are copied back | the worktree |
+| `after merge`, `after abort`, `after clean` | when the worktree is gone | the main directory |
+
+- A section runs via `bash` and stops at its first command that fails. When a section before a command fails, the command stops too; after a command, a failure is only a warning.
+- The commands can read `WT_MAIN_DIR`, `WT_WORKTREE_DIR` and `WT_BRANCH`.
+- For `clean`, they run for each merged worktree it removes.
+- A misspelled section stops the command before it starts.
+- Commands before `update` and `merge` must leave no uncommitted changes in the worktree.
+
+The file is read from the worktree, except before `create`, so commit it to the base branch. It is trusted shell code, exactly like `.worktree-test`.
 
 ### Navigating
 
@@ -206,7 +257,7 @@ worktree --step abort
 
 **`--ide-closed`**
 
-State that the JetBrains project of the worktree is already closed, so `merge`, `abort` and `cleanup` neither close it nor ask you to close it. Pass it before the command name. Inside a worktree, `merge` then asks nothing, so a script can run it.
+State that the JetBrains project of the worktree is already closed, so `merge`, `abort` and `cleanup` neither close it nor ask you to close it. Pass it before the command name. Inside a worktree, `merge` then asks nothing, so a script can run it, unless an [extra file](#extra-files) changed in both directories.
 
 ```bash
 worktree --ide-closed merge

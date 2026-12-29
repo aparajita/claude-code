@@ -6,7 +6,7 @@
 #   worktree() { source /path/to/worktree.sh "$@"; }
 
 # ── Version ───────────────────────────────────────────────────────────────────
-_WT_VERSION="3.0.0"
+_WT_VERSION="3.1.0"
 
 # ── Script location ───────────────────────────────────────────────────────────
 # BASH_SOURCE[0] in bash, $0 in zsh (both give the sourced file's path)
@@ -266,6 +266,263 @@ _wt_run_tests() {
 
   _WT_TESTS_RAN=true
   ( cd "$target_path" && bash -c "$cmd" )
+}
+
+# ── Extra files ───────────────────────────────────────────────────────────────
+# Git leaves ignored files out of a new worktree and out of a merge. A project lists the ones
+# it needs in .worktree-files: create copies them into the worktree, and merge and clean copy
+# the changed ones back before they remove it.
+#
+# create records the hash of each file it copies, so that a file is copied back only when the
+# worktree changed it, and never silently over a change made in the main directory meanwhile.
+
+# Echo each path that the worktree's .worktree-files lists, one per line.
+_wt_listed_files() {
+  local list="$1/.worktree-files" line
+
+  [[ -f "$list" ]] || return 0
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ -z "$line" || "$line" == "#"* ]] && continue
+
+    if [[ "/$line/" == *"/../"* || "$line" == /* ]]; then
+      echo "worktree: ignoring '$line' in .worktree-files: not a path inside the project" >&2
+      continue
+    fi
+
+    printf '%s\n' "$line"
+  done < "$list"
+}
+
+# Git's own folder for the worktree holds the record, so git deletes it with the worktree.
+_wt_files_record() {
+  local git_dir
+  git_dir=$(git -C "$1" rev-parse --absolute-git-dir) || return 1
+  printf '%s/worktree-files' "$git_dir"
+}
+
+_wt_file_hash() {
+  git hash-object --no-filters -- "$1" 2>/dev/null
+}
+
+# Whether SQLite holds changes to the file beside it, which a copy of the file alone would lack.
+_wt_has_pending_writes() {
+  [[ -s "$1-journal" || -s "$1-wal" ]]
+}
+
+# Replace a file with a copy of another in one step. Fails, leaving it unchanged, when the copy
+# may be incomplete.
+_wt_copy_file() {
+  local from="$1" to="$2" part="$2.worktree-copy"
+
+  mkdir -p "$(dirname "$to")" || return 1
+
+  # On macOS, -c makes a clone, which is instant, takes no space and is of a single moment.
+  if ! _wt_has_pending_writes "$from" \
+    && { cp -cp "$from" "$part" 2>/dev/null || cp -p "$from" "$part"; } \
+    && ! _wt_has_pending_writes "$from" \
+    && ! _wt_has_pending_writes "$to" \
+    && mv -f "$part" "$to"; then
+    return 0
+  fi
+
+  rm -f "$part"
+  return 1
+}
+
+# Copy the listed files into a new worktree. A file that cannot be copied is only warned about.
+_wt_copy_files_in() {
+  local root="$1" target_path="$2"
+  local files record file
+  files=$(_wt_listed_files "$target_path")
+  [[ -z "$files" ]] && return 0
+
+  record=$(_wt_files_record "$target_path") || return 1
+  _wt_step "Copying the files in .worktree-files" || return 1
+
+  while IFS= read -r file; do
+    if [[ ! -f "$root/$file" ]]; then
+      echo "  Not in $root: $file"
+    elif _wt_copy_file "$root/$file" "$target_path/$file"; then
+      printf '%s\t%s\n' "$(_wt_file_hash "$target_path/$file")" "$file" >> "$record"
+      echo "  $file"
+    else
+      echo "Warning: could not copy $file. If a program is writing to it, stop the program and copy it yourself." >&2
+    fi
+  done <<< "$files"
+}
+
+# Decide which listed files to copy back to the main directory, into _WT_FILES_BACK. Asks when
+# both copies changed. Returns 1 when the worktree must stay: a file is being written, or the
+# user did not choose.
+_WT_FILES_BACK=()
+
+_wt_choose_files_back() {
+  local target_path="$1" main_path="$2"
+  local record file recorded_hash recorded_file original ours theirs
+  local -a files=() conflicts=()
+  _WT_FILES_BACK=()
+  record=$(_wt_files_record "$target_path") || return 1
+
+  while IFS= read -r file; do
+    [[ -n "$file" && -f "$target_path/$file" ]] && files+=("$file")
+  done <<< "$(_wt_listed_files "$target_path")"
+
+  for file in "${files[@]}"; do
+    if _wt_has_pending_writes "$target_path/$file" || _wt_has_pending_writes "$main_path/$file"; then
+      echo "worktree: a program is writing to $file, so the worktree is unchanged." >&2
+      echo "  Stop the program, then run the command again." >&2
+      return 1
+    fi
+
+    original=""
+
+    if [[ -f "$record" ]]; then
+      while IFS=$'\t' read -r recorded_hash recorded_file; do
+        [[ "$recorded_file" == "$file" ]] && original="$recorded_hash"
+      done < "$record"
+    fi
+
+    theirs=$(_wt_file_hash "$target_path/$file")
+    [[ "$theirs" == "$original" ]] && continue
+
+    if [[ ! -f "$main_path/$file" ]]; then
+      _WT_FILES_BACK+=("$file")
+      continue
+    fi
+
+    ours=$(_wt_file_hash "$main_path/$file")
+    [[ "$theirs" == "$ours" ]] && continue
+
+    if [[ "$ours" == "$original" ]]; then
+      _WT_FILES_BACK+=("$file")
+    else
+      conflicts+=("$file")
+    fi
+  done
+
+  for file in "${conflicts[@]}"; do
+    _wt_select_one "$file differs in both directories. Which copy do you want to keep?" \
+      "The main directory's" "The worktree's" "Cancel"
+
+    case "$_WT_SELECT_RESULT" in
+      "The worktree's") _WT_FILES_BACK+=("$file") ;;
+      "The main directory's") ;;
+      *)
+        echo "worktree: no copy of $file was chosen, so the worktree is unchanged." >&2
+        return 1
+        ;;
+    esac
+  done
+}
+
+# Copy the files _wt_choose_files_back chose. The caller must keep the worktree when this fails.
+_wt_copy_files_back() {
+  local target_path="$1" main_path="$2" file
+
+  [[ ${#_WT_FILES_BACK[@]} -eq 0 ]] && return 0
+  _wt_step "Copying changed files in .worktree-files to $main_path" || return 1
+
+  for file in "${_WT_FILES_BACK[@]}"; do
+    if ! _wt_copy_file "$target_path/$file" "$main_path/$file"; then
+      echo "worktree: could not copy $file to $main_path, so the worktree was not removed." >&2
+      echo "  Worktree: $target_path" >&2
+      return 1
+    fi
+
+    echo "  $file"
+  done
+}
+
+# ── Project commands ──────────────────────────────────────────────────────────
+# A project lists shell commands in .worktree-commands, in sections named for when they run:
+# [before merge], [after create], or for several commands [before merge, abort, clean].
+
+# Echo the lines of the sections of a .worktree-commands file that run at the given time for
+# the given command. Returns 1, with an error, when any part of the file is malformed, so that
+# a misspelled section stops the command instead of being skipped.
+_wt_commands_section() {
+  awk -v when="$2" -v command="$3" '
+    function fail(message) {
+      printf "worktree: .worktree-commands line %d: %s\n", NR, message > "/dev/stderr"
+      failed = 1
+      exit 1
+    }
+
+    /^\[[A-Za-z].*\][ \t]*$/ {
+      header = $0
+      gsub(/[][,\t]/, " ", header)
+      count = split(header, words, " ")
+
+      if (words[1] != "before" && words[1] != "after") fail("a section starts with before or after: " $0)
+      if (count < 2) fail("the section names no command: " $0)
+
+      in_section = 1
+      selected = 0
+
+      for (i = 2; i <= count; i++) {
+        name = words[i] == "cleanup" ? "clean" : words[i]
+        if (name !~ /^(create|update|merge|abort|clean)$/) fail("unknown command \"" words[i] "\": " $0)
+        if (words[1] == when && name == command) selected = 1
+      }
+
+      next
+    }
+
+    !in_section && !/^[ \t]*(#.*)?$/ { fail("this line is in no section: " $0) }
+    selected { print }
+    END { if (failed) exit 1 }
+  ' "$1"
+}
+
+# Read a command's sections from the .worktree-commands file of a tree into _WT_BEFORE and
+# _WT_AFTER. They are held because the worktree, with its file, is gone when some of them run.
+_WT_BEFORE=""
+_WT_AFTER=""
+
+_wt_load_commands() {
+  local command="$1" file="$2/.worktree-commands"
+  _WT_BEFORE=""
+  _WT_AFTER=""
+  [[ -f "$file" ]] || return 0
+  _WT_BEFORE=$(_wt_commands_section "$file" before "$command") || return 1
+  _WT_AFTER=$(_wt_commands_section "$file" after "$command") || return 1
+}
+
+# Run commands in the given directory, stopping at the first that fails. They are trusted shell
+# code, as the test command is.
+_wt_run_commands() {
+  local label="$1" commands="$2" run_dir="$3" main_path="$4" target_path="$5" branch="$6"
+
+  # Comments and blank lines alone are nothing to run.
+  printf '%s\n' "$commands" | grep -qvE '^[[:space:]]*(#.*)?$' || return 0
+  _wt_step "Running the project's commands $label" || return 1
+
+  ( cd "$run_dir" \
+    && WT_MAIN_DIR="$main_path" WT_WORKTREE_DIR="$target_path" WT_BRANCH="$branch" bash -ec "$commands" )
+}
+
+# Usage: _wt_run_before <command> <run dir> <main dir> <worktree dir> <branch>
+_wt_run_before() {
+  local command="$1"
+  shift
+
+  if ! _wt_run_commands "before $command" "$_WT_BEFORE" "$@"; then
+    echo "worktree: the project's commands before $command did not finish, so $command stopped." >&2
+    return 1
+  fi
+}
+
+# As _wt_run_before. A failure is only warned about, because the command itself is done.
+_wt_run_after() {
+  local command="$1"
+  shift
+
+  if ! _wt_run_commands "after $command" "$_WT_AFTER" "$@"; then
+    echo "Warning: the project's commands after $command did not finish. The $command itself is done." >&2
+  fi
 }
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -600,6 +857,9 @@ _wt_cmd_create() {
     rm -rf "$worktree_path"
   fi
 
+  _wt_load_commands create "$root" || return 1
+  _wt_run_before create "$root" "$root" "$worktree_path" "$branch" || return 1
+
   # Check for uncommitted changes
   local copy_changes=false
   if [[ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]]; then
@@ -678,6 +938,8 @@ _wt_cmd_create() {
     fi
   fi
 
+  _wt_copy_files_in "$root" "$worktree_path" || return 1
+
   _wt_copy_trust "$root" "$worktree_path" || echo "Warning: could not copy folder trust." >&2
 
   # Copy MCP servers
@@ -755,6 +1017,9 @@ _wt_cmd_create() {
   echo "  Path:     $worktree_path"
   echo "  Branch:   $branch"
   echo "  Based on: $base_branch"
+
+  _wt_load_commands create "$worktree_path" || return 1
+  _wt_run_after create "$worktree_path" "$root" "$worktree_path" "$branch"
 }
 
 # ── Command: merge ────────────────────────────────────────────────────────────
@@ -787,11 +1052,15 @@ _wt_cmd_merge() {
     return 1
   fi
 
+  _wt_load_commands merge "$target_path" || return 1
+  _wt_run_before merge "$target_path" "$main_path" "$target_path" "$target_branch" || return 1
   _wt_close_jetbrains "$target_path" || return 1
 
-  # The IDE can write files when it closes a project, and the forced removal below would
+  # The IDE, or the commands above, can write files, and the forced removal below would
   # delete them.
   _wt_require_clean "$target_path" "$target_branch" || return 1
+
+  _wt_choose_files_back "$target_path" "$main_path" || return 1
 
   # Rebase unconditionally (a no-op when the branch already contains main) so the tests
   # below run on the exact tree the fast-forward will put on main. See the test gate.
@@ -818,6 +1087,8 @@ _wt_cmd_merge() {
     return 1
   fi
 
+  _wt_copy_files_back "$target_path" "$main_path" || return 1
+
   # Cleanup: remove worktree files
   _wt_step "Removing worktree directory $target_path" || return 1
   git worktree remove --force "$target_path" 2>/dev/null
@@ -842,6 +1113,8 @@ _wt_cmd_merge() {
   echo "  Merged:         $target_branch → $main_branch"
   echo "  Removed:        $target_path"
   echo "  Deleted branch: $target_branch"
+
+  _wt_run_after merge "$main_path" "$main_path" "$target_path" "$target_branch"
 }
 
 # ── Command: update ───────────────────────────────────────────────────────────
@@ -866,6 +1139,9 @@ _wt_cmd_update() {
 
   _wt_require_clean "$target_path" "$target_branch" || return 1
 
+  _wt_load_commands update "$target_path" || return 1
+  _wt_run_before update "$target_path" "$main_path" "$target_path" "$target_branch" || return 1
+
   _wt_rebase_onto_main "$target_path" "$target_branch" "$main_branch" || return 1
   _wt_step "Testing the rebased tree in $target_path" || return 1
 
@@ -889,6 +1165,8 @@ _wt_cmd_update() {
   fi
 
   echo "  Not merged — use 'worktree merge' when the branch is done."
+
+  _wt_run_after update "$target_path" "$main_path" "$target_path" "$target_branch"
 }
 
 # ── Command: abort ────────────────────────────────────────────────────────────
@@ -907,6 +1185,8 @@ _wt_cmd_abort() {
     return 0
   fi
 
+  _wt_load_commands abort "$target_path" || return 1
+  _wt_run_before abort "$target_path" "$main_path" "$target_path" "$target_branch" || return 1
   _wt_close_jetbrains "$target_path" || return 1
 
   # Remove worktree (try without --force first, then with)
@@ -933,6 +1213,8 @@ _wt_cmd_abort() {
   echo "Worktree aborted:"
   echo "  Removed:        $target_path"
   [[ -n "$target_branch" ]] && echo "  Deleted branch: $target_branch"
+
+  _wt_run_after abort "$main_path" "$main_path" "$target_path" "$target_branch"
 }
 
 # ── Command: list ─────────────────────────────────────────────────────────────
@@ -1172,11 +1454,16 @@ _wt_cmd_clean() {
       (( rc == 2 )) && break
 
       if (( rc == 0 )); then
+        _wt_load_commands clean "$wt_path" || continue
+        _wt_run_before clean "$wt_path" "$main_path" "$wt_path" "$branch" || continue
         _wt_close_jetbrains "$wt_path" || return 1
 
-        # The IDE can write files when it closes a project, and the forced removal below
+        # The IDE, or the commands above, can write files, and the forced removal below
         # would delete them.
         _wt_require_clean "$wt_path" "$branch" || continue
+
+        _wt_choose_files_back "$wt_path" "$main_path" || continue
+        _wt_copy_files_back "$wt_path" "$main_path" || continue
 
         _wt_drop_branch_stashes "$branch" "$main_path" || return 1
         _wt_step "Removing worktree directory $wt_path" || return 1
@@ -1191,6 +1478,8 @@ _wt_cmd_clean() {
           _wt_step "Switching to main directory ($main_path)" || return 1
           cd "$main_path" || return 1
         fi
+
+        _wt_run_after clean "$main_path" "$main_path" "$wt_path" "$branch"
       fi
     done
   fi
@@ -1389,7 +1678,8 @@ FLAGS
   --ide-closed
     State that the JetBrains project of the worktree is already closed, so
     merge, abort and clean neither close it nor ask you to close it.
-    Inside a worktree, merge then asks nothing, and a script can run it.
+    Inside a worktree, merge then asks nothing, and a script can run it,
+    unless a file in .worktree-files changed in both directories.
     Example: worktree --ide-closed merge
 
 HELP AND INFO
@@ -1421,6 +1711,34 @@ TESTS
   The command runs from the worktree's own directory, via bash. It is trusted
   shell code, exactly like ~/.worktree-settings, which is sourced.
   Example .worktree-test:  ./scripts/test.sh unit
+
+EXTRA FILES
+───────────
+  A .worktree-files file in the project lists git-ignored files, one path
+  per line from the project root; lines that start with # are comments.
+  create copies each one into the new worktree. merge and clean copy back
+  the ones the worktree changed, before they remove it, and ask which copy
+  to keep when the main directory's changed too. abort copies nothing back.
+  Commit the file to the base branch so every worktree has it.
+  Example .worktree-files:  data/development.sqlite3
+
+PROJECT COMMANDS
+────────────────
+  A .worktree-commands file in the project holds shell commands to run
+  before or after create, update, merge, abort and clean, in sections. A
+  section can name several commands:
+    [before merge, abort, clean]
+    ./scripts/stop-server.sh
+
+    [after create]
+    npm install
+  A section runs via bash and stops at its first command that fails. If
+  that is a section before a command, the command stops too.
+  Commands run in the worktree. Those before create, and those after
+  merge, abort and clean, run in the main directory. They can read
+  WT_MAIN_DIR, WT_WORKTREE_DIR and WT_BRANCH.
+  For clean, they run for each merged worktree it removes.
+  Commit the file to the base branch so every worktree has it.
 
 TIPS
 ────
