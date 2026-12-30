@@ -628,11 +628,22 @@ _wt_close_jetbrains() {
   fi
 }
 
+# Delete the module files that a JetBrains IDE generated in a worktree. A tracked, staged or
+# ignored one stays. Call this only after the project is closed: an open project loses its
+# module when the file goes.
+_wt_delete_generated_iml() {
+  git -C "$1" clean -f -- ':(glob).idea/*.iml'
+}
+
 # Return 1, with an error, when a worktree has uncommitted changes or untracked files.
+# Untracked .idea/*.iml files do not count, because the IDE generates them.
 _wt_require_clean() {
   local target_path="$1" target_branch="$2"
+  local changes
+  changes=$(git -C "$target_path" status --porcelain --untracked-files=all 2>/dev/null |
+    grep -vE '^\?\? "?\.idea/[^/]*\.iml"?$')
 
-  if [[ -n "$(git -C "$target_path" status --porcelain 2>/dev/null)" ]]; then
+  if [[ -n "$changes" ]]; then
     echo "worktree: the worktree has uncommitted changes or untracked files" >&2
     echo "  Worktree: $target_path" >&2
     echo "  Branch:   $target_branch" >&2
@@ -739,54 +750,28 @@ _wt_detect_context() {
 
 # ── MCP server copy ───────────────────────────────────────────────────────────
 
+# Copies every MCP server of the project to the worktree. A project without any is a success.
 _wt_copy_mcp_servers() {
-  _wt_ensure_dependencies || return 1
-
-  local project_dir="$1" worktree_path="$2"
-  shift 2
-  local selected_servers=("$@")
+  local root="$1" worktree_path="$2"
   local claude_json="$HOME/.claude.json"
+  local names
+  names=$(jq -r --arg root "$root" \
+    '.projects[$root].mcpServers // {} | keys | join(", ")' "$claude_json") || return 1
 
-  local source_count
-  source_count=$(jq --arg project "$project_dir" \
-    '.projects[$project].mcpServers // {} | length' "$claude_json")
-  if [[ "$source_count" == "0" ]]; then
-    echo "No MCP servers found for project: $project_dir" >&2
-    return 1
+  if [[ -z "$names" ]]; then
+    return 0
   fi
 
-  local server_names
-  server_names=$(printf '%s\n' "${selected_servers[@]}" | jq -R . | jq -s .)
+  _wt_rewrite_file "$claude_json" jq --arg root "$root" --arg wt "$worktree_path" \
+    '.projects[$wt].mcpServers += .projects[$root].mcpServers' || return 1
 
-  local servers_to_copy
-  servers_to_copy=$(jq --arg project "$project_dir" --argjson names "$server_names" \
-    '.projects[$project].mcpServers | with_entries(select([.key] | inside($names)))' \
-    "$claude_json")
-  if [[ "$servers_to_copy" == "{}" ]]; then
-    echo "No matching servers found" >&2
-    return 1
-  fi
+  echo "Copied MCP servers: $names"
+}
 
-  _wt_rewrite_file "$claude_json" jq --arg worktree "$worktree_path" --argjson servers "$servers_to_copy" '
-    if .projects[$worktree] == null then
-      .projects[$worktree] = {
-        allowedTools: [],
-        mcpContextUris: [],
-        mcpServers: {},
-        enabledMcpjsonServers: [],
-        disabledMcpjsonServers: [],
-        hasTrustDialogAccepted: false,
-        projectOnboardingSeenCount: 0,
-        hasClaudeMdExternalIncludesApproved: false,
-        hasClaudeMdExternalIncludesWarningShown: false
-      }
-    end |
-    .projects[$worktree].mcpServers += $servers
-  ' || return 1
-
-  local copied
-  copied=$(jq -r 'keys | join(", ")' <<< "$servers_to_copy")
-  echo "Copied MCP servers: $copied"
+_wt_has_mcp_server() {
+  local project_dir="$1" server="$2"
+  jq -e --arg project "$project_dir" --arg server "$server" \
+    '.projects[$project].mcpServers // {} | has($server)' "$HOME/.claude.json" &>/dev/null
 }
 
 _wt_copy_trust() {
@@ -942,55 +927,15 @@ _wt_cmd_create() {
 
   _wt_copy_trust "$root" "$worktree_path" || echo "Warning: could not copy folder trust." >&2
 
-  # Copy MCP servers
-  local mcp_copy_succeeded=false
-  local serena_copied=false
-  local srv_name srv s
   if [[ -f "$HOME/.claude.json" ]]; then
     _wt_ensure_dependencies || return 1
-    local mcp_json
-    mcp_json=$(jq --arg project "$root" '.projects[$project].mcpServers // {}' \
-      "$HOME/.claude.json" 2>/dev/null)
-
-    if [[ -n "$mcp_json" && "$mcp_json" != "{}" ]]; then
-      local always_copy=()
-      local optional=()
-      while IFS= read -r srv_name; do
-        [[ -z "$srv_name" ]] && continue
-        if [[ "$srv_name" == "serena" ]]; then
-          always_copy+=("$srv_name")
-        else
-          optional+=("$srv_name")
-        fi
-      done <<< "$(jq -r 'keys[]' <<< "$mcp_json")"
-
-      local selected=("${always_copy[@]}")
-      if [[ ${#optional[@]} -gt 0 ]]; then
-        local chosen_str
-        chosen_str=$(printf '%s\n' "${optional[@]}" | \
-          gum choose --no-limit --header "Select MCP servers to copy to the new worktree") || chosen_str=""
-        while IFS= read -r srv; do
-          [[ -n "$srv" ]] && selected+=("$srv")
-        done <<< "$chosen_str"
-      fi
-
-      if [[ ${#selected[@]} -gt 0 ]]; then
-        if _wt_copy_mcp_servers "$root" "$worktree_path" "${selected[@]}"; then
-          mcp_copy_succeeded=true
-          for s in "${selected[@]}"; do
-            [[ "$s" == "serena" ]] && serena_copied=true
-          done
-        else
-          echo "Warning: Failed to copy MCP servers." >&2
-        fi
-      fi
-    fi
+    _wt_copy_mcp_servers "$root" "$worktree_path" || echo "Warning: Failed to copy MCP servers." >&2
   fi
 
   # Open in JetBrains IDE if .idea/ exists
   if [[ -d "$root/.idea" ]]; then
     local open_ide=false
-    if [[ "$serena_copied" == true && "$mcp_copy_succeeded" == true ]]; then
+    if _wt_has_mcp_server "$worktree_path" serena; then
       open_ide=true
     elif [[ "${OPEN_JETBRAINS_IDE:-}" == "true" ]]; then
       open_ide=true
@@ -1055,6 +1000,7 @@ _wt_cmd_merge() {
   _wt_load_commands merge "$target_path" || return 1
   _wt_run_before merge "$target_path" "$main_path" "$target_path" "$target_branch" || return 1
   _wt_close_jetbrains "$target_path" || return 1
+  _wt_delete_generated_iml "$target_path" || return 1
 
   # The IDE, or the commands above, can write files, and the forced removal below would
   # delete them.
@@ -1457,6 +1403,7 @@ _wt_cmd_clean() {
         _wt_load_commands clean "$wt_path" || continue
         _wt_run_before clean "$wt_path" "$main_path" "$wt_path" "$branch" || continue
         _wt_close_jetbrains "$wt_path" || return 1
+        _wt_delete_generated_iml "$wt_path" || continue
 
         # The IDE, or the commands above, can write files, and the forced removal below
         # would delete them.
@@ -1633,7 +1580,8 @@ MANAGING
     If the worktree has a .idea directory and an executable
     scripts/close-ide-project.sh, runs that script first to close the
     JetBrains project, and merges nothing if it fails. Without the script,
-    asks you to close the project.
+    asks you to close the project. Then deletes untracked .idea/*.iml
+    files, which the IDE generates.
     If run from inside a worktree, uses it automatically.
     If run from main, presents a list to choose from.
     Example: worktree merge

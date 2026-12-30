@@ -11,7 +11,7 @@ Manage git worktrees with consistent naming and directory placement conventions.
 - **Uncommitted change copying** — optionally copies all uncommitted changes into the new worktree via `git stash`, while leaving the original directory unchanged
 - **Extra file copying** — copies the git-ignored files listed in `.worktree-files` into a new worktree, and the changed ones back on merge
 - **Project commands** — runs the commands in `.worktree-commands` before or after a worktree command
-- **MCP server copying** — reads project MCP server config from `~/.claude.json` and offers to copy servers to the new worktree; `serena` is always copied automatically if present
+- **MCP server copying** — reads project MCP server config from `~/.claude.json` and copies every server to the new worktree
 - **JetBrains IDE integration** — automatically opens the worktree in the IDE when a `.idea` directory is detected
 - **Tested merges** — rebases onto the main branch, runs the project's tests on the rebased tree, and merges only if they pass
 - **Mid-development updates** — `update` applies the same rebase-and-test gate without merging
@@ -77,7 +77,7 @@ Create a new worktree and branch. Prompts interactively for a name if not provid
 - Copies the project's [extra files](#extra-files) into the new worktree
 - Selects base branch automatically when only one exists; shows a selection menu otherwise
 - With `--base <branch>` before the command, cuts the worktree from that branch and shows no menu
-- Optionally copies project MCP servers to the new worktree
+- Copies all project MCP servers to the new worktree
 - **cds into the new worktree on completion**
 
 ```bash
@@ -126,6 +126,7 @@ Rebase a worktree branch onto the main branch, run the [test gate](#test-gate) o
 - If run from inside a worktree, uses it automatically
 - If run from the main directory, presents a selection list
 - If the worktree has a `.idea` directory and an executable `scripts/close-ide-project.sh`, runs `./scripts/close-ide-project.sh .` in the worktree first to close the JetBrains project; if the script fails, nothing is merged. Without the script, asks you to close the project
+- Then deletes untracked `.idea/*.iml` files, which the IDE generates; they do not block `update`, `merge` or `clean`
 - Rebases first (a no-op when already current), aborts on conflicts
 - Tests the rebased tree; on failure nothing is merged and nothing is removed
 - Copies changed [extra files](#extra-files) back to the main directory
@@ -141,7 +142,7 @@ worktree merge
 Find and remove worktree leftovers. Checks four things:
 
 1. **Stale git registrations** — worktrees git tracks but whose directories no longer exist on disk. Offers to remove each one with its branch and stashes, warning first if the branch has commits that are not in main.
-2. **Merged worktrees** — registered worktrees whose branches are already merged into main (e.g. merged via a GitHub PR). Offers to remove the directory and delete the branch. Closes the JetBrains project first, the same way as `merge`, and stops if that fails. Keeps a worktree that has uncommitted changes or untracked files. Copies changed [extra files](#extra-files) back first.
+2. **Merged worktrees** — registered worktrees whose branches are already merged into main (e.g. merged via a GitHub PR). Offers to remove the directory and delete the branch. Closes the JetBrains project and deletes untracked `.idea/*.iml` files first, the same way as `merge`, and stops if closing fails. Keeps a worktree that has uncommitted changes or untracked files. Copies changed [extra files](#extra-files) back first.
 3. **Orphaned directories** — directories inside the worktree base folder (`../<project>-worktrees/`) that aren't registered with git. Offers to delete them.
 4. **Orphaned stashes** — stashes made on a branch that no longer exists. Offers to drop them.
 
@@ -273,4 +274,4 @@ worktree --ide-closed merge
 
 - `abort`, `update` and `merge` work from inside a worktree **or** from the main directory
 - When creating a worktree, uncommitted changes are copied (not moved) — the original directory is left unchanged
-- Project MCP servers (from `~/.claude.json`) can optionally be copied to the new worktree
+- Project MCP servers (from `~/.claude.json`) are always copied to the new worktree
