@@ -628,11 +628,21 @@ _wt_close_jetbrains() {
   fi
 }
 
-# Delete the module files that a JetBrains IDE generated in a worktree. A tracked, staged or
-# ignored one stays. Call this only after the project is closed: an open project loses its
-# module when the file goes.
-_wt_delete_generated_iml() {
-  git -C "$1" clean -f -- ':(glob).idea/*.iml'
+# Discard every uncommitted change to the module files that a JetBrains IDE generates in a
+# worktree: a committed one goes back to its committed content, and a new one is deleted. An
+# ignored one stays.
+_wt_discard_iml_changes() {
+  local dir="$1"
+  local pattern=':(glob).idea/*.iml'
+  local changed
+
+  changed=$(git -C "$dir" diff HEAD --name-only -- "$pattern") || return 1
+
+  if [[ -n "$changed" ]]; then
+    git -C "$dir" restore --source=HEAD --staged --worktree -- "$pattern" || return 1
+  fi
+
+  git -C "$dir" clean -f -- "$pattern"
 }
 
 # Return 1, with an error, when a worktree has uncommitted changes or untracked files.
@@ -984,6 +994,7 @@ _wt_cmd_merge() {
     return 1
   fi
 
+  _wt_discard_iml_changes "$target_path" || return 1
   _wt_require_clean "$target_path" "$target_branch" || return 1
 
   # Verify main branch is checked out in main directory
@@ -1000,7 +1011,7 @@ _wt_cmd_merge() {
   _wt_load_commands merge "$target_path" || return 1
   _wt_run_before merge "$target_path" "$main_path" "$target_path" "$target_branch" || return 1
   _wt_close_jetbrains "$target_path" || return 1
-  _wt_delete_generated_iml "$target_path" || return 1
+  _wt_discard_iml_changes "$target_path" || return 1
 
   # The IDE, or the commands above, can write files, and the forced removal below would
   # delete them.
@@ -1131,6 +1142,7 @@ _wt_cmd_abort() {
     return 0
   fi
 
+  _wt_discard_iml_changes "$target_path" || return 1
   _wt_load_commands abort "$target_path" || return 1
   _wt_run_before abort "$target_path" "$main_path" "$target_path" "$target_branch" || return 1
   _wt_close_jetbrains "$target_path" || return 1
@@ -1394,6 +1406,7 @@ _wt_cmd_clean() {
     for entry in "${merged_entries[@]}"; do
       local branch="${entry%%	*}" wt_path="${entry##*	}"
       echo ""
+      _wt_discard_iml_changes "$wt_path" || continue
       _wt_require_clean "$wt_path" "$branch" || continue
       _wt_confirm "Remove worktree and delete branch '$branch'?"
       local rc=$?
@@ -1403,7 +1416,7 @@ _wt_cmd_clean() {
         _wt_load_commands clean "$wt_path" || continue
         _wt_run_before clean "$wt_path" "$main_path" "$wt_path" "$branch" || continue
         _wt_close_jetbrains "$wt_path" || return 1
-        _wt_delete_generated_iml "$wt_path" || continue
+        _wt_discard_iml_changes "$wt_path" || continue
 
         # The IDE, or the commands above, can write files, and the forced removal below
         # would delete them.
@@ -1580,8 +1593,9 @@ MANAGING
     If the worktree has a .idea directory and an executable
     scripts/close-ide-project.sh, runs that script first to close the
     JetBrains project, and merges nothing if it fails. Without the script,
-    asks you to close the project. Then deletes untracked .idea/*.iml
-    files, which the IDE generates.
+    asks you to close the project. Discards uncommitted changes to
+    .idea/*.iml files, which the IDE generates, before it starts and again
+    after closing.
     If run from inside a worktree, uses it automatically.
     If run from main, presents a list to choose from.
     Example: worktree merge

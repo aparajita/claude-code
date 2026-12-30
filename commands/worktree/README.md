@@ -126,7 +126,7 @@ Rebase a worktree branch onto the main branch, run the [test gate](#test-gate) o
 - If run from inside a worktree, uses it automatically
 - If run from the main directory, presents a selection list
 - If the worktree has a `.idea` directory and an executable `scripts/close-ide-project.sh`, runs `./scripts/close-ide-project.sh .` in the worktree first to close the JetBrains project; if the script fails, nothing is merged. Without the script, asks you to close the project
-- Then deletes untracked `.idea/*.iml` files, which the IDE generates; they do not block `update`, `merge` or `clean`
+- `merge`, `abort` and `clean` discard uncommitted changes to `.idea/*.iml` files, which the IDE generates, before they start (a committed file goes back to its committed content, a new one is deleted); `merge` and `clean` do so again after closing. Untracked ones do not block `update`
 - Rebases first (a no-op when already current), aborts on conflicts
 - Tests the rebased tree; on failure nothing is merged and nothing is removed
 - Copies changed [extra files](#extra-files) back to the main directory
@@ -142,7 +142,7 @@ worktree merge
 Find and remove worktree leftovers. Checks four things:
 
 1. **Stale git registrations** — worktrees git tracks but whose directories no longer exist on disk. Offers to remove each one with its branch and stashes, warning first if the branch has commits that are not in main.
-2. **Merged worktrees** — registered worktrees whose branches are already merged into main (e.g. merged via a GitHub PR). Offers to remove the directory and delete the branch. Closes the JetBrains project and deletes untracked `.idea/*.iml` files first, the same way as `merge`, and stops if closing fails. Keeps a worktree that has uncommitted changes or untracked files. Copies changed [extra files](#extra-files) back first.
+2. **Merged worktrees** — registered worktrees whose branches are already merged into main (e.g. merged via a GitHub PR). Offers to remove the directory and delete the branch. Discards `.idea/*.iml` changes and closes the JetBrains project, the same way as `merge`, and stops if closing fails. Keeps a worktree that has uncommitted changes or untracked files. Copies changed [extra files](#extra-files) back first.
 3. **Orphaned directories** — directories inside the worktree base folder (`../<project>-worktrees/`) that aren't registered with git. Offers to delete them.
 4. **Orphaned stashes** — stashes made on a branch that no longer exists. Offers to drop them.
 
