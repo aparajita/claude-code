@@ -125,7 +125,7 @@ Rebase a worktree branch onto the main branch, run the [test gate](#test-gate) o
 
 - If run from inside a worktree, uses it automatically
 - If run from the main directory, presents a selection list
-- If the worktree has a `.idea` directory and an executable `scripts/close-ide-project.sh`, runs `./scripts/close-ide-project.sh .` in the worktree first to close the JetBrains project; if the script fails, nothing is merged. Without the script, asks you to close the project
+- If the worktree was opened in IntelliJ IDEA (it has `.idea/workspace.xml`), closes its project first with `close-ide-project.sh`, which sits beside `worktree.sh`; if that fails, nothing is merged. This takes over the screen for a moment, needs the screen unlocked, and needs the Accessibility permission of macOS for the terminal app. Off macOS, asks you to close the project
 - `merge`, `abort` and `clean` discard uncommitted changes to `.idea/*.iml` files, which the IDE generates, before they start (a committed file goes back to its committed content, a new one is deleted); `merge` and `clean` do so again after closing. Untracked ones do not block `update`
 - Rebases first (a no-op when already current), aborts on conflicts
 - Tests the rebased tree; on failure nothing is merged and nothing is removed

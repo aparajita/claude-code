@@ -587,41 +587,27 @@ _wt_project_root() {
   git rev-parse --show-toplevel 2>/dev/null
 }
 
-# If the given directory contains a .idea folder, prompt the user to close the
-# JetBrains project before proceeding (so the IDE doesn't lock files during
-# worktree removal).
-_wt_check_jetbrains() {
-  local dir="$1"
-  [[ "$_WT_IDE_CLOSED" == true ]] && return 0
-
-  if [[ -d "$dir/.idea" ]]; then
-    local display_path="${dir/#$HOME/~}"
-    gum confirm "Please close the JetBrains project at ${display_path}." \
-      --affirmative "Done" --negative "Skip" || true
-  fi
-}
-
-# Close the JetBrains project of a worktree with the project's own
-# scripts/close-ide-project.sh, or ask the user to close it when the project has no such
-# script. Returns 1 when the script fails, because the project is then possibly still open.
+# Close the JetBrains project of a worktree, so that the IDE does not write files there while
+# the worktree is removed. Off macOS, where close-ide-project.sh cannot run, ask the user to
+# close it. Returns 1 when the script fails, because the project is then possibly still open.
 _wt_close_jetbrains() {
   local dir="$1"
-  local script="./scripts/close-ide-project.sh"
 
-  if [[ ! -x "$dir/$script" ]]; then
-    _wt_check_jetbrains "$dir"
+  # The script opens a project that is not open, so do not run it for a directory that was never
+  # opened in the IDE. Git can hold .idea, but the IDE writes workspace.xml when it opens one.
+  if [[ "$_WT_IDE_CLOSED" == true || ! -f "$dir/.idea/workspace.xml" ]]; then
     return 0
   fi
 
-  # The script opens a project that is not open, so do not run it for a directory that was
-  # never opened in the IDE.
-  if [[ "$_WT_IDE_CLOSED" == true || ! -d "$dir/.idea" ]]; then
+  if ! command -v osascript >/dev/null; then
+    gum confirm "Please close the JetBrains project at ${dir/#$HOME/~}." \
+      --affirmative "Done" --negative "Skip" || true
     return 0
   fi
 
   _wt_step "Closing the JetBrains project at $dir" || return 1
 
-  if ! ( cd "$dir" && "$script" . ); then
+  if ! "$_WT_SCRIPT_DIR/close-ide-project.sh" "$dir"; then
     echo "worktree: could not close the JetBrains project, so the worktree is unchanged." >&2
     echo "  Close it yourself, then run the command again with --ide-closed." >&2
     return 1
@@ -848,7 +834,7 @@ _wt_cmd_create() {
     if ! _wt_confirm "Directory '${worktree_path##*/}' already exists. Overwrite it?"; then
       return 0
     fi
-    _wt_check_jetbrains "$worktree_path"
+    _wt_close_jetbrains "$worktree_path" || return 1
     rm -rf "$worktree_path"
   fi
 
@@ -1482,7 +1468,7 @@ _wt_cmd_clean() {
         (( rc == 2 )) && break
 
         if (( rc == 0 )); then
-          _wt_check_jetbrains "$dir"
+          _wt_close_jetbrains "$dir" || return 1
           rm -rf "$dir" 2>/dev/null
           echo "Removed: $dir"
         fi
@@ -1590,10 +1576,9 @@ MANAGING
     rebased tree, and merge only if they pass — then clean up. Because the
     merge is a fast-forward, the tree that lands is the rebased one, which
     nothing else tests.
-    If the worktree has a .idea directory and an executable
-    scripts/close-ide-project.sh, runs that script first to close the
-    JetBrains project, and merges nothing if it fails. Without the script,
-    asks you to close the project. Discards uncommitted changes to
+    If the worktree was opened in IntelliJ IDEA, closes its project first,
+    which takes over the screen for a moment, and merges nothing if that
+    fails. Off macOS, asks you to close it. Discards uncommitted changes to
     .idea/*.iml files, which the IDE generates, before it starts and again
     after closing.
     If run from inside a worktree, uses it automatically.
